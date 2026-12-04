@@ -19,6 +19,7 @@ assert f'AssemblyInformationalVersion("{version}")' in plugin, 'Informational ve
 assert ET.parse(source / 'Jellyfin.Plugin.FnosSync.csproj').findtext('./PropertyGroup/Version') == version
 archive = args.output / f'Jellyfin.Plugin.FnosSync-{version}.zip'
 documents = ['LICENSE', 'THIRD_PARTY_NOTICES.md', 'README.md']
+notes = re.search(r'ReleaseChangelog = "([^"]+)"', plugin).group(1)
 with zipfile.ZipFile(archive) as z:
     expected = {'Jellyfin.Plugin.FnosSync.dll', 'meta.json', 'icon.png', *documents}
     assert set(z.namelist()) == expected and len(z.namelist()) == len(expected), 'Unexpected or nested package contents'
@@ -29,6 +30,7 @@ with zipfile.ZipFile(archive) as z:
         assert z.read(name) == (root / name).read_bytes(), f'Missing or stale {name}'
         assert ('Jellyfin.Plugin.FnosSync.' + name).encode() in dll, f'Document not embedded: {name}'
     meta = json.loads(z.read('meta.json'))
+    assert meta['changelog'] == notes and notes
     assert meta['imagePath'] == 'icon.png'
     assert z.read('icon.png') == (root / 'assets/icon.png').read_bytes()
     assert z.read('icon.png').startswith(b'\x89PNG\r\n\x1a\n')
@@ -45,5 +47,6 @@ if manifest.exists():
     assert package['imageUrl'] == release['sourceUrl'].rsplit('/', 1)[0] + '/icon.png'
     assert release['version'] == meta['version'] and release['targetAbi'] == meta['targetAbi']
     assert release['checksum'] == hashlib.md5(raw).hexdigest(), 'Manifest checksum mismatch'
+    assert release['changelog'] == notes, 'Manifest release notes mismatch'
     assert re.fullmatch(r'https://github\.com/[A-Za-z0-9_.-]+/[A-Za-z0-9_.-]+/releases/download/v' + re.escape(version) + '/' + re.escape(archive.name), release['sourceUrl']), 'Manifest must link directly to the matching release ZIP'
 print(f'Verified {archive.name}: flat ZIP, DLL, license documents, versions and checksums')

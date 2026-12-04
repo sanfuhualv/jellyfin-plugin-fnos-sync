@@ -371,11 +371,14 @@ public sealed class SyncService : BackgroundService
     }
     public async Task<object> Test(CancellationToken ct)
     {await engine.WaitAsync(ct);try{await fn.Login(ct);return new{ok=true,requests=fn.Requests,transport="direct",environmentProxyWouldBypass=System.Net.Http.HttpClient.DefaultProxy.IsBypassed(new Uri(Config.FnosUrl))};}finally{engine.Release();}}
-    public sealed record DiscoveryResult(List<Mapping> mappings,int unmatched,double elapsedMs,string note);
-    public async Task<DiscoveryResult> Discover(CancellationToken ct)
+    public sealed record DiscoveryIssue(string JellyfinId,string Title,string Reason,string? ProposedFnosId=null);
+    public sealed record PathMatchEvidence(string JellyfinId,string FnosId,string JellyfinPath,string MappedPath,string FnosPath,bool Accepted=true);
+    public sealed record DiscoveryResult(List<Mapping> mappings,int unmatched,double elapsedMs,string note,List<DiscoveryIssue> issues,List<PathMatchEvidence> pathMatches);
+    public async Task<DiscoveryResult> Discover(CancellationToken ct,List<PathMapping>? pathRules=null)
     {
         await engine.WaitAsync(ct);try
         {
+            var rules=PathRouting.Validate(pathRules??Config.PathMappings);
             var watch=Stopwatch.StartNew();var top=await fn.Paged("/v/api/v1/item/list",ct);
             var remote=new List<(string Id,string Kind,string Name,int Year,string Imdb,string Series,int Season,int Episode)>();
             foreach(var row in top)
@@ -394,7 +397,8 @@ public sealed class SyncService : BackgroundService
                 }
             }
             var user=users.GetUserById(Guid.Parse(Config.JellyfinUserId))??throw new InvalidOperationException("请先选择 Jellyfin 用户");
-            var items=library.GetItemList(new InternalItemsQuery(user){Recursive=true});var candidates=new List<Mapping>();int unmatched=0;
+            var items=library.GetItemList(new InternalItemsQuery(user){Recursive=true});var candidates=new List<Mapping>();
+            var issues=new List<DiscoveryIssue>();var evidence=new List<PathMatchEvidence>();var reasons=new Dictionary<string,string>();
             foreach(var item in items.Where(i=>i is Movie or Episode or Series))
             {
                 var kind=item is Movie?"Movie":item is Episode?"Episode":"Series";
@@ -404,10 +408,67 @@ public sealed class SyncService : BackgroundService
                 var matches=remote.Where(r=>r.Kind==kind&&(kind=="Episode"?!string.IsNullOrEmpty(seriesImdb)&&seriesImdb==r.Series&&r.Season==season&&r.Episode==episode:!string.IsNullOrEmpty(imdb)&&imdb==r.Imdb)).ToList();
                 // Name fallback requires a known matching year, and never overrides an explicit ID disagreement.
                 if(matches.Count==0&&kind!="Episode")matches=remote.Where(r=>r.Kind==kind&&r.Year>0&&item.ProductionYear==r.Year&&Normalize(r.Name)==Normalize(item.Name)&&(string.IsNullOrEmpty(imdb)||string.IsNullOrEmpty(r.Imdb))).ToList();
-                if(matches.Count==1)candidates.Add(new Mapping{JellyfinId=item.Id.ToString("N"),FnosId=matches[0].Id,Title=item.Name});else unmatched++;
+                if(matches.Count==1)candidates.Add(new Mapping{JellyfinId=item.Id.ToString("N"),FnosId=matches[0].Id,Title=item.Name});
+                else reasons[item.Id.ToString("N")]=matches.Count>1?"外部编号或标题年份对应多个条目，需要手动确认。":"尚无唯一外部编号匹配。";
             }
-            var unique=candidates.Where(m=>candidates.Count(x=>x.FnosId==m.FnosId)==1).ToList();
-            return new DiscoveryResult(unique,unmatched+candidates.Count-unique.Count,watch.Elapsed.TotalMilliseconds,"仅预览，未保存映射或写入媒体状态；无唯一外部 ID 的分集不自动匹配。");
+            // Some documentaries have only TMDB IDs, while fnOS omits external
+            // IDs in its lists. Verify actual files instead of guessing by title.
+            // With explicit path rules, verify covered files even when a scraped
+            // ID points at a different movie that also exists in the remote library.
+            var missing=items.Where(e=>(e is Movie or Episode)&&(rules.Count>0||!candidates.Any(m=>m.JellyfinId==e.Id.ToString("N")))).ToList();
+            var eligible=new List<BaseItem>();
+            var routedIds=new HashSet<string>();
+            foreach(var item in missing)
+            {
+                if(rules.Count==0){if(item is Episode)eligible.Add(item);continue;}
+                try
+                {
+                    var preview=PathRouting.Preview(item.Path,null,rules);
+                    if(preview.RuleJellyfinPrefix is not null)routedIds.Add(item.Id.ToString("N"));
+                    if(preview.Matched)eligible.Add(item);else reasons[item.Id.ToString("N")]=preview.Message;
+                }
+                catch(ArgumentException ex){reasons[item.Id.ToString("N")]=ex.Message;}
+            }
+            candidates.RemoveAll(m=>routedIds.Contains(m.JellyfinId));
+            var paths=new Dictionary<string,List<string>>();
+            var primaryClaims=candidates.Select(m=>m.FnosId).ToHashSet();
+            foreach(var row in remote.Where(r=>(r.Kind is "Movie" or "Episode")&&!primaryClaims.Contains(r.Id)))
+            {
+                bool relevant=eligible.Any(e=>e is Movie?rules.Count>0&&row.Kind=="Movie":row.Kind=="Episode"&&e is Episode ep&&ep.ParentIndexNumber==row.Season&&ep.IndexNumber==row.Episode&&(rules.Count>0||Normalize(ep.Name)==Normalize(row.Name)));
+                if(!relevant)continue;
+                try
+                {
+                    var streams=await fn.Api("GET","/v/api/v1/stream/list/"+Uri.EscapeDataString(row.Id),null,ct);
+                    paths[row.Id]=streams.GetProperty("files").EnumerateArray().Select(f=>FnosClient.Text(f,"path")).Where(p=>p.Length>0).ToList();
+                }
+                catch(Exception ex)when(ex is InvalidOperationException or System.Net.Http.HttpRequestException)
+                {issues.Add(new DiscoveryIssue("",row.Name,"飞牛文件路径读取失败，本条未用于路径匹配："+ex.Message));}
+            }
+            foreach(var item in eligible)
+            {
+                string id=item.Id.ToString("N");var kind=item is Movie?"Movie":"Episode";
+                bool Same(string p)=>rules.Count>0?PathRouting.SameFile(item.Path,p,rules):MediaMatching.SameEpisodeFile(item.Path,p);
+                var matches=remote.Where(r=>r.Kind==kind&&paths.ContainsKey(r.Id)&&(item is not Episode ep||r.Season==ep.ParentIndexNumber&&r.Episode==ep.IndexNumber)&&paths[r.Id].Any(Same)).ToList();
+                if(matches.Count!=1){reasons[id]=matches.Count>1?"同一文件路径对应多个飞牛条目，未自动匹配。":"没有找到转换后路径一致的飞牛文件，请检查规则、文件名与季集编号。";continue;}
+                if(primaryClaims.Contains(matches[0].Id)){reasons[id]="对应飞牛条目已被另一个媒体匹配，需要手动确认。";continue;}
+                candidates.Add(new Mapping{JellyfinId=id,FnosId=matches[0].Id,Title=item.Name});
+                if(rules.Count>0)
+                {
+                    var path=paths[matches[0].Id].First(Same);var preview=PathRouting.Preview(item.Path,path,rules);
+                    evidence.Add(new PathMatchEvidence(id,matches[0].Id,item.Path,preview.MappedPath,path));
+                }
+            }
+            // Preserve saved/manual mappings. Discovery must not replace them.
+            var merged=MediaMatching.MergePreview(Config.Mappings,candidates);var combined=merged.Mappings;
+            issues.AddRange(merged.Conflicts.Select(c=>new DiscoveryIssue(c.JellyfinId,c.Title,c.Reason,c.ProposedFnosId)));
+            var unresolved=items.Where(i=>(i is Movie or Episode or Series)&&!combined.Any(m=>Canonical(m.JellyfinId)==i.Id.ToString("N"))).ToList();
+            foreach(var item in unresolved)
+            {
+                string id=item.Id.ToString("N");
+                if(!issues.Any(i=>i.JellyfinId==id))issues.Add(new DiscoveryIssue(id,item.Name,reasons.GetValueOrDefault(id,"尚未找到唯一媒体匹配。")));
+            }
+            evidence=evidence.Select(e=>e with{Accepted=combined.Any(m=>Canonical(m.JellyfinId)==e.JellyfinId&&Canonical(m.FnosId)==e.FnosId)}).ToList();
+            return new DiscoveryResult(combined,unresolved.Count,watch.Elapsed.TotalMilliseconds,"仅预览，未写入媒体状态。已保留现有映射；"+(rules.Count>0?"路径匹配已按前缀规则核对完整路径。":"未设置路径规则，分集保留原末尾目录核对方式。"),issues,evidence);
         }finally{engine.Release();}
     }
     static int Year(JsonElement row){var date=FnosClient.Text(row,"release_date");if(date.Length<4)date=FnosClient.Text(row,"first_air_date");return date.Length>=4&&int.TryParse(date[..4],out var year)?year:0;}

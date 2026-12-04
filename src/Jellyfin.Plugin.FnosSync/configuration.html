@@ -1,5 +1,5 @@
 <!DOCTYPE html>
-<html><head><title>飞牛实时同步</title></head><body>
+<html><head><meta charset="utf-8"><title>飞牛实时同步</title></head><body>
 <div id="FnosSyncPage" data-role="page" class="page type-interior pluginConfigurationPage">
 <div data-role="content"><div class="content-primary">
 <div style="display:flex;align-items:center;justify-content:space-between;gap:1em;flex-wrap:wrap">
@@ -20,6 +20,24 @@
 <label class="checkboxContainer"><input is="emby-checkbox" id="fnDailyDiscover" type="checkbox" checked><span>完整核对时发现新媒体映射（仅接受唯一匹配）</span></label>
 <div class="inputContainer"><label class="inputLabel" for="fnInitial">新映射首次策略</label><select is="emby-select" id="fnInitial"><option value="baseline">只建立基线，保留已有差异</option><option value="fnos">首次以飞牛为准</option><option value="jellyfin">首次以 Jellyfin 为准</option></select></div>
 <div class="inputContainer"><label class="inputLabel" for="fnConflict">双方同时修改播放状态</label><select is="emby-select" id="fnConflict"><option value="preserve">保留冲突，不猜先后（推荐）</option><option value="most-progress">已看/进度更大优先（可能覆盖清零和重看）</option></select></div>
+<section aria-labelledby="fnPathHeading">
+<h2 id="fnPathHeading">媒体路径映射</h2>
+<p>Jellyfin 容器内路径 → 飞牛真实路径。支持多条规则，较长的路径前缀优先。</p>
+<style>
+#FnosSyncPage .fn-path-row{display:grid;grid-template-columns:minmax(0,1fr) minmax(0,1fr) auto;gap:12px;align-items:end;margin-bottom:16px}
+#FnosSyncPage .fn-path-row label{display:block}
+#FnosSyncPage .fn-path-row input{box-sizing:border-box;width:100%}
+@media(max-width:650px){#FnosSyncPage .fn-path-row{grid-template-columns:minmax(0,1fr)}#FnosSyncPage .fn-path-row button{justify-self:end}}
+</style>
+<div id="fnPathRows"></div>
+<button is="emby-button" type="button" id="fnAddPath" class="raised">添加规则</button>
+<details style="margin:1em 0"><summary>测试路径转换</summary>
+<div class="inputContainer"><label class="inputLabel" for="fnPathInput">Jellyfin 文件完整路径</label><input is="emby-input" id="fnPathInput" autocomplete="off" placeholder="/media/movies/影片/影片.mkv"></div>
+<div class="inputContainer"><label class="inputLabel" for="fnPathExpected">飞牛文件完整路径（选填，用于核对）</label><input is="emby-input" id="fnPathExpected" autocomplete="off"></div>
+<button is="emby-button" type="button" id="fnPreviewPath" class="raised">测试路径</button>
+<pre id="fnPathResult" role="status" aria-live="polite" hidden style="white-space:pre-wrap;overflow-wrap:anywhere"></pre>
+</details>
+</section>
 <div class="inputContainer"><label class="inputLabel" for="fnMappings">媒体映射（JSON 数组，可由“发现映射”生成，检查后保存）</label><textarea id="fnMappings" rows="10" style="width:100%;box-sizing:border-box;font-family:monospace"></textarea></div>
 <button is="emby-button" type="submit" class="raised button-submit block"><span>保存设置</span></button>
 </form>
@@ -33,15 +51,74 @@
 </div></div>
 <script>
 (function(){
-const page=document.querySelector('#FnosSyncPage');let current={};
+const page=document.querySelector('#FnosSyncPage');
 const get=id=>page.querySelector('#'+id);
+let current={},previewSignature=null,discovering=false,mappingsEdited=false;
 get('fnIcon').src=ApiClient.getUrl('FnosSync/icon.png');
-async function health(){const s=await api('Status');get('fnPassword').placeholder=s.passwordConfigured?'已保存密码':'';get('fnHealth').textContent=(s.credentialError?s.credentialError:s.authenticationRequired?'等待保存的飞牛密码，自动同步已暂停':s.enabled?'同步已启用':'同步已停用，点击收藏不会推送')+' · 已保存 '+s.mappings+' 条媒体映射 · 已建立 '+s.baselines+' 条基线 · 待处理 '+s.pending+' 项。\n未匹配的影片不会写入；“发现映射”生成的是预览，必须保存才生效。';}
-async function api(path,data){const r=await fetch(ApiClient.getUrl('FnosSync/'+path),{method:data===undefined?'GET':'POST',headers:{'Authorization':'MediaBrowser Token='+String.fromCharCode(34)+ApiClient.accessToken()+String.fromCharCode(34),'Content-Type':'application/json'},body:data===undefined?undefined:JSON.stringify(data)});if(!r.ok)throw Error('HTTP '+r.status+': '+(await r.text()).slice(0,300));return r.status===204?null:r.json();}
-async function action(button,fn){const old=button.textContent;button.disabled=true;button.textContent='处理中…';get('fnMessage').textContent='';try{await fn();}catch(e){get('fnMessage').textContent=e.message;}finally{button.disabled=false;button.textContent=old;}}
-page.addEventListener('viewshow',async()=>{try{const info=await api('Configuration');current=info.configuration;const users=await ApiClient.getUsers();get('fnUser').replaceChildren(...users.map(u=>{const o=document.createElement('option');o.value=u.Id;o.textContent=u.Name;return o;}));get('fnEnabled').checked=current.Enabled;get('fnUrl').value=current.FnosUrl;get('fnUsername').value=current.FnosUsername;get('fnPassword').value='';get('fnPassword').placeholder=info.passwordConfigured?'已保存密码':'';get('fnUser').value=current.JellyfinUserId;get('fnCache').value=current.DetailCacheSeconds;get('fnProgress').value=current.ProgressPushSeconds;get('fnDailyDiscover').checked=current.DiscoverNewItemsDaily!==false;get('fnInitial').value=current.InitialPolicy;get('fnConflict').value=current.ConflictPolicy;get('fnMappings').value=JSON.stringify(current.Mappings||[],null,2);await health();}catch(e){get('fnMessage').textContent=e.message;}});
-get('fnForm').addEventListener('submit',e=>{e.preventDefault();action(get('fnForm').querySelector('button'),async()=>{const configuration={...current,Enabled:get('fnEnabled').checked,FnosUrl:get('fnUrl').value.trim(),FnosUsername:get('fnUsername').value,JellyfinUserId:get('fnUser').value,DetailCacheSeconds:Number(get('fnCache').value),ProgressPushSeconds:Number(get('fnProgress').value),DiscoverNewItemsDaily:get('fnDailyDiscover').checked,TimeZone:current.TimeZone||'Asia/Shanghai',InitialPolicy:get('fnInitial').value,ConflictPolicy:get('fnConflict').value,Mappings:JSON.parse(get('fnMappings').value||'[]')};await api('Configuration',{configuration,password:get('fnPassword').value});current=configuration;get('fnPassword').value='';get('fnPassword').placeholder='已保存密码';get('fnMessage').textContent='已保存。';await health();});});
-for(const [id,path]of [['fnTest','Test'],['fnStatus','Status']])get(id).onclick=()=>action(get(id),async()=>{const result=await api(path,path==='Status'?undefined:{});get('fnOutput').textContent=JSON.stringify(result,null,2);get('fnMessage').textContent='完成';});
-get('fnDiscover').onclick=()=>action(get('fnDiscover'),async()=>{const result=await api('Discover',{});get('fnMappings').value=JSON.stringify(result.mappings,null,2);get('fnOutput').textContent=JSON.stringify({unmatched:result.unmatched,elapsedMs:result.elapsedMs,note:result.note},null,2);get('fnMessage').textContent='映射预览已生成，检查后点击保存才生效。';});
+function addPath(rule={}){
+    const row=document.createElement('div');row.className='fn-path-row';
+    for(const [key,title,hint] of [['JellyfinPrefix','Jellyfin 路径前缀','/media/movies'],['FnosPrefix','飞牛路径前缀','/volume/media/movies']]){
+        const label=document.createElement('label');label.className='inputContainer';label.textContent=title;
+        const input=document.createElement('input',{is:'emby-input'});input.setAttribute('is','emby-input');input.className='emby-input';input.dataset.key=key;input.autocomplete='off';input.value=rule[key]||'';input.placeholder=hint;
+        label.append(input);row.append(label);
+    }
+    const remove=document.createElement('button');remove.type='button';remove.className='emby-button raised';remove.textContent='删除';remove.setAttribute('aria-label','删除路径规则');remove.onclick=()=>row.remove();row.append(remove);
+    get('fnPathRows').append(row);
+}
+function readPaths(){return [...get('fnPathRows').children].map(row=>Object.fromEntries([...row.querySelectorAll('input')].map(input=>[input.dataset.key,input.value.trim()])));}
+function accountChanged(){return get('fnUrl').value.trim()!==(current.FnosUrl||'')||get('fnUsername').value!==current.FnosUsername||get('fnUser').value!==current.JellyfinUserId||get('fnPassword').value!=='';}
+async function api(path,data){
+    const r=await fetch(ApiClient.getUrl('FnosSync/'+path),{method:data===undefined?'GET':'POST',headers:{'Authorization':'MediaBrowser Token='+String.fromCharCode(34)+ApiClient.accessToken()+String.fromCharCode(34),'Content-Type':'application/json'},body:data===undefined?undefined:JSON.stringify(data)});
+    if(!r.ok)throw Error('HTTP '+r.status+': '+(await r.text()).slice(0,300));return r.status===204?null:r.json();
+}
+async function health(){
+    const s=await api('Status');get('fnPassword').placeholder=s.passwordConfigured?'已保存密码':'';
+    get('fnHealth').textContent=(s.credentialError?s.credentialError:s.authenticationRequired?'等待保存的飞牛密码，自动同步已暂停':s.enabled?'同步已启用':'同步已停用，点击收藏不会推送')+' · 已保存 '+s.mappings+' 条媒体映射 · 已建立 '+s.baselines+' 条基线 · 待处理 '+s.pending+' 项。\n未匹配的影片不会写入；“发现映射”生成的是预览，必须保存才生效。';
+}
+async function action(button,fn){
+    const old=button.textContent;button.disabled=true;button.textContent='处理中…';get('fnMessage').textContent='';
+    try{await fn();}catch(e){get('fnMessage').textContent=e.message;}finally{button.disabled=false;button.textContent=old;}
+}
+page.addEventListener('viewshow',async()=>{
+    try{
+        const info=await api('Configuration');current=info.configuration;const users=await ApiClient.getUsers();
+        get('fnUser').replaceChildren(...users.map(u=>{const o=document.createElement('option');o.value=u.Id;o.textContent=u.Name;return o;}));
+        get('fnEnabled').checked=current.Enabled;get('fnUrl').value=current.FnosUrl;get('fnUsername').value=current.FnosUsername;get('fnPassword').value='';
+        get('fnPassword').placeholder=info.passwordConfigured?'已保存密码':'';get('fnUser').value=current.JellyfinUserId;get('fnCache').value=current.DetailCacheSeconds;get('fnProgress').value=current.ProgressPushSeconds;
+        get('fnDailyDiscover').checked=current.DiscoverNewItemsDaily!==false;get('fnInitial').value=current.InitialPolicy;get('fnConflict').value=current.ConflictPolicy;
+        get('fnMappings').value=JSON.stringify(current.Mappings||[],null,2);get('fnPathRows').replaceChildren();(current.PathMappings||[]).forEach(addPath);previewSignature=null;mappingsEdited=false;await health();
+    }catch(e){get('fnMessage').textContent=e.message;}
+});
+get('fnAddPath').onclick=()=>addPath();
+get('fnPreviewPath').onclick=()=>action(get('fnPreviewPath'),async()=>{
+    const result=await api('PathPreview',{pathMappings:readPaths(),jellyfinPath:get('fnPathInput').value,fnosPath:get('fnPathExpected').value||null});
+    const lines=[result.Message];if(result.MappedPath)lines.push('转换结果：'+result.MappedPath);
+    if(result.RuleJellyfinPrefix)lines.push('使用规则：'+result.RuleJellyfinPrefix+' → '+result.RuleFnosPrefix);
+    get('fnPathResult').textContent=lines.join('\n');get('fnPathResult').hidden=false;
+});
+get('fnMappings').addEventListener('input',()=>{previewSignature=null;mappingsEdited=true;});
+get('fnForm').addEventListener('submit',e=>{
+    e.preventDefault();action(get('fnForm').querySelector('button[type="submit"]'),async()=>{
+        if(discovering)throw Error('正在发现映射，请等待完成后再保存。');
+        const paths=readPaths();if(previewSignature!==null&&JSON.stringify(paths)!==previewSignature)throw Error('路径规则已变化，请重新发现映射后再保存预览结果。');
+        const configuration={...current,Enabled:get('fnEnabled').checked,FnosUrl:get('fnUrl').value.trim(),FnosUsername:get('fnUsername').value,JellyfinUserId:get('fnUser').value,DetailCacheSeconds:Number(get('fnCache').value),ProgressPushSeconds:Number(get('fnProgress').value),DiscoverNewItemsDaily:get('fnDailyDiscover').checked,TimeZone:current.TimeZone||'Asia/Shanghai',InitialPolicy:get('fnInitial').value,ConflictPolicy:get('fnConflict').value,PathMappings:paths,Mappings:JSON.parse(get('fnMappings').value||'[]')};
+        await api('Configuration',{configuration,password:get('fnPassword').value});current=configuration;previewSignature=null;mappingsEdited=false;get('fnPassword').value='';get('fnMessage').textContent='已保存。';await health();
+    });
+});
+for(const [id,path]of [['fnTest','Test'],['fnStatus','Status']])get(id).onclick=()=>action(get(id),async()=>{
+    const result=await api(path,path==='Status'?undefined:{});get('fnOutput').textContent=JSON.stringify(result,null,2);get('fnMessage').textContent='完成';
+});
+get('fnDiscover').onclick=()=>action(get('fnDiscover'),async()=>{
+    if(accountChanged())throw Error('请先保存账号设置，再发现映射。');
+    if(mappingsEdited)throw Error('请先保存手动修改的媒体映射，再发现新映射。');
+    const paths=readPaths(),signature=JSON.stringify(paths),oldMappings=get('fnMappings').value;discovering=true;
+    try{
+        const result=await api('DiscoverPaths',{pathMappings:paths});
+        if(signature!==JSON.stringify(readPaths())||accountChanged()||oldMappings!==get('fnMappings').value)throw Error('设置已变化，本次预览未应用，请重新发现映射。');
+        get('fnMappings').value=JSON.stringify(result.mappings,null,2);previewSignature=signature;
+        get('fnOutput').textContent=JSON.stringify({unmatched:result.unmatched,elapsedMs:result.elapsedMs,note:result.note,pathMatches:result.pathMatches,issues:result.issues},null,2);
+        get('fnMessage').textContent='映射预览已生成，已保留现有映射；检查后保存才生效。';
+    }finally{discovering=false;}
+});
 })();
 </script></div></body></html>

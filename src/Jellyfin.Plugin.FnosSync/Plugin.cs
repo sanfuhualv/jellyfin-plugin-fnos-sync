@@ -14,18 +14,11 @@ using MediaBrowser.Model.Serialization;
 using Microsoft.Extensions.DependencyInjection;
 using Microsoft.Extensions.Hosting;
 
-[assembly: System.Reflection.AssemblyVersion("1.0.0.0")]
-[assembly: System.Reflection.AssemblyInformationalVersion("1.0.0")]
+[assembly: System.Reflection.AssemblyVersion("1.0.2.0")]
+[assembly: System.Reflection.AssemblyInformationalVersion("1.0.2")]
 [assembly: System.Runtime.Versioning.TargetFramework(".NETCoreApp,Version=v10.0")]
 
 namespace Jellyfin.Plugin.FnosSync;
-
-public sealed class Mapping
-{
-    public string JellyfinId { get; set; } = "";
-    public string FnosId { get; set; } = "";
-    public string Title { get; set; } = "";
-}
 
 public sealed class Configuration : BasePluginConfiguration
 {
@@ -43,11 +36,13 @@ public sealed class Configuration : BasePluginConfiguration
     public string ConflictPolicy { get; set; } = "preserve";
     public bool DiscoverNewItemsDaily { get; set; } = true;
     public List<Mapping> Mappings { get; set; } = new();
+    public List<PathMapping> PathMappings { get; set; } = new();
 }
 
 public sealed class Plugin : BasePlugin<Configuration>, IHasWebPages
 {
-    public const string ReleaseVersion = "1.0.0";
+    public const string ReleaseVersion = "1.0.2";
+    public const string ReleaseChangelog = "当两边的 TMDB、IMDb 等媒体 ID 不同，但经路径规则转换后指向同一文件且匹配唯一时，可以使用路径检测作为替代匹配方案。修复错误 ID 指向另一部现有影片时跳过路径核对的问题。";
     public static Plugin Instance { get; private set; } = null!;
     public override string Name => "飞牛实时同步";
     public override Guid Id => Guid.Parse("918b455a-b767-45b2-8f9b-a1e44de57e91");

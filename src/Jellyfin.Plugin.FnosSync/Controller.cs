@@ -18,6 +18,13 @@ public sealed class SaveRequest
     public string Password {get;set;}="";
 }
 public sealed class RefreshRequest {public string[] ItemIds {get;set;}=Array.Empty<string>();}
+public sealed class PathRulesRequest {public List<PathMapping> PathMappings {get;set;}=new();}
+public sealed class PathPreviewRequest
+{
+    public List<PathMapping> PathMappings {get;set;}=new();
+    public string JellyfinPath {get;set;}="";
+    public string? FnosPath {get;set;}
+}
 public sealed class LocalBackup
 {
     public string ItemId{get;set;}="";
@@ -54,6 +61,7 @@ public sealed class SyncController : ControllerBase
         try{TimeZoneInfo.FindSystemTimeZoneById(c.TimeZone);}catch{return BadRequest("时区无效");}
         c.JellyfinUserId=user.ToString("N");
         c.Mappings??=new();
+        try{c.PathMappings=PathRouting.Validate(c.PathMappings);}catch(ArgumentException ex){return BadRequest(ex.Message);}
         if(c.Enabled&&c.Mappings.Count==0)return BadRequest("尚未保存任何媒体映射。请先发现映射并保存，再启用同步。");
         foreach(var m in c.Mappings)
         {
@@ -66,6 +74,19 @@ public sealed class SyncController : ControllerBase
     }
     [HttpPost("Test")]public async Task<object> Test(CancellationToken ct)=>await service.Test(ct);
     [HttpPost("Discover")]public async Task<object> Discover(CancellationToken ct)=>await service.Discover(ct);
+    [HttpPost("DiscoverPaths")]
+    public async Task<IActionResult> DiscoverPaths(PathRulesRequest request,CancellationToken ct)
+    {
+        List<PathMapping> rules;
+        try{rules=PathRouting.Validate(request.PathMappings);}catch(ArgumentException ex){return BadRequest(ex.Message);}
+        return Ok(await service.Discover(ct,rules));
+    }
+    [HttpPost("PathPreview")]
+    public IActionResult PreviewPath(PathPreviewRequest request)
+    {
+        try{return Ok(PathRouting.Preview(request.JellyfinPath,request.FnosPath,PathRouting.Validate(request.PathMappings)));}
+        catch(ArgumentException ex){return BadRequest(ex.Message);}
+    }
     [HttpPost("Poll")]public async Task<object> Poll(CancellationToken ct)=>await service.Poll(ct);
     [HttpPost("Full")]public async Task<object> Full(CancellationToken ct)=>await service.Full(ct);
     [HttpPost("Restore")]

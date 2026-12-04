@@ -49,7 +49,7 @@ public sealed class CatalogController : ControllerBase
     public IActionResult Manifest()
     {
         var root=Request.Scheme+"://"+Request.Host+Request.PathBase+"/FnosSync";
-        var version=new{version=Plugin.ReleaseVersion+".0",targetAbi="12.4.0.0",sourceUrl=root+"/package.zip",checksum=Convert.ToHexString(MD5.HashData(archive.Value)).ToLowerInvariant(),timestamp="2026-11-01T00:00:00Z"};
+        var version=new{version=Plugin.ReleaseVersion+".0",targetAbi="12.4.0.0",sourceUrl=root+"/package.zip",checksum=Convert.ToHexString(MD5.HashData(archive.Value)).ToLowerInvariant(),timestamp="2026-12-03T16:00:00Z",changelog=Plugin.ReleaseChangelog};
         var package=new{guid=Plugin.Instance.Id,name=Plugin.Instance.Name,description=Plugin.Instance.Description,overview="飞牛影音与 Jellyfin 双向状态同步",owner="Media Library Sync",category="General",imageUrl=root+"/icon.png",versions=new[]{version}};
         return Content(JsonSerializer.Serialize(new[]{package}),"application/json");
     }
